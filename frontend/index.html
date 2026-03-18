@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatsApp Summarizer</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f0f2f5;
+      color: #111;
+      min-height: 100vh;
+    }
+
+    /* ── Onboarding ── */
+
+    #onboarding {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      gap: 24px;
+      padding: 32px;
+    }
+
+    #onboarding h1 { font-size: 1.5rem; font-weight: 600; }
+
+    #onboarding p {
+      color: #555;
+      text-align: center;
+      max-width: 340px;
+      line-height: 1.5;
+    }
+
+    #qr-container {
+      background: #fff;
+      padding: 20px;
+      border-radius: 12px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+    }
+
+    #qr-container canvas, #qr-container img { display: block; }
+    #onboarding-status { font-size: 0.85rem; color: #888; }
+
+    /* ── Main screen ── */
+
+    #main {
+      display: none;
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 32px 16px 64px;
+    }
+
+    /* Top bar with title and Summarize All button */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 24px;
+    }
+
+    .top-bar h1 { font-size: 1.4rem; font-weight: 700; }
+
+    #summarize-btn {
+      background: #25d366; /* WhatsApp green */
+      color: #fff;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+
+    #summarize-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* Shown while summarization is running */
+    #loading-msg {
+      display: none;
+      text-align: center;
+      color: #555;
+      font-size: 0.9rem;
+      padding: 12px;
+      margin-bottom: 16px;
+      background: #fff;
+      border-radius: 8px;
+    }
+
+    /* Error banner */
+    #error-msg {
+      display: none;
+      text-align: center;
+      color: #c0392b;
+      font-size: 0.9rem;
+      padding: 12px;
+      margin-bottom: 16px;
+      background: #fdecea;
+      border-radius: 8px;
+    }
+
+    /* ── Group cards ── */
+
+    .card {
+      background: #fff;
+      border-radius: 10px;
+      padding: 16px 18px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+      transition: opacity 0.2s;
+    }
+
+    /* Groups with a summary — full opacity, left accent border */
+    .card.has-summary {
+      border-left: 4px solid #25d366;
+    }
+
+    /* Groups with no new messages — dimmed, no accent */
+    .card.no-summary {
+      opacity: 0.45;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .group-name {
+      font-weight: 600;
+      font-size: 1rem;
+    }
+
+    .last-seen-label {
+      font-size: 0.78rem;
+      color: #888;
+      white-space: nowrap;
+    }
+
+    .summary-text {
+      font-size: 0.9rem;
+      line-height: 1.6;
+      color: #222;
+      margin-bottom: 10px;
+    }
+
+    .no-messages-label {
+      font-size: 0.85rem;
+      color: #aaa;
+    }
+
+    /* Subtle warning shown when there may be a message gap */
+    .gap-warning {
+      font-size: 0.78rem;
+      color: #e67e22;
+      margin-bottom: 8px;
+    }
+
+    .mark-read-btn {
+      background: none;
+      border: 1px solid #ccc;
+      padding: 5px 12px;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      color: #555;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .mark-read-btn:hover { background: #f5f5f5; }
+  </style>
+</head>
+<body>
+
+  <!-- Onboarding — visible when not yet connected -->
+  <div id="onboarding">
+    <h1>WhatsApp Summarizer</h1>
+    <p>Scan this QR code with WhatsApp to link your account.<br/>
+       Open WhatsApp → Linked Devices → Link a Device.</p>
+    <div id="qr-container"></div>
+    <span id="onboarding-status">Waiting for QR code…</span>
+  </div>
+
+  <!-- Main screen — visible once connected -->
+  <div id="main">
+    <div class="top-bar">
+      <h1>Your Groups</h1>
+      <button id="summarize-btn" onclick="summarizeAll()">Summarize All</button>
+    </div>
+    <div id="loading-msg">Summarizing your groups… this may take a minute.</div>
+    <div id="error-msg"></div>
+    <div id="groups-list"></div>
+  </div>
+
+  <script>
+    // ── Element references ──
+    const onboardingEl  = document.getElementById('onboarding');
+    const mainEl        = document.getElementById('main');
+    const qrContainer   = document.getElementById('qr-container');
+    const statusEl      = document.getElementById('onboarding-status');
+    const groupsList    = document.getElementById('groups-list');
+    const summarizeBtn  = document.getElementById('summarize-btn');
+    const loadingMsg    = document.getElementById('loading-msg');
+    const errorMsg      = document.getElementById('error-msg');
+
+    let qrInstance     = null;
+    let pollingInterval = null;
+
+    // ── Onboarding flow ──
+
+    async function init() {
+      const status = await fetchStatus();
+      if (status === 'connected') {
+        showMain();
+      } else {
+        await loadQR();
+        startPolling();
+      }
+    }
+
+    async function fetchStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        return data.status;
+      } catch {
+        return 'unreachable';
+      }
+    }
+
+    async function loadQR() {
+      try {
+        const res = await fetch('/api/qr');
+        if (!res.ok) {
+          statusEl.textContent = 'Already authenticated. Loading…';
+          return;
+        }
+        const data = await res.json();
+        qrContainer.innerHTML = '';
+        qrInstance = new QRCode(qrContainer, {
+          text: data.qr,
+          width: 240,
+          height: 240,
+          colorDark: '#111',
+          colorLight: '#fff',
+        });
+        statusEl.textContent = 'Scan the QR code with WhatsApp.';
+      } catch {
+        statusEl.textContent = 'Could not load QR. Is the bridge running?';
+      }
+    }
+
+    function startPolling() {
+      pollingInterval = setInterval(async () => {
+        const status = await fetchStatus();
+        if (status === 'connected') {
+          stopPolling();
+          showMain();
+        } else if (status === 'awaiting_qr') {
+          await loadQR();
+        }
+      }, 3000);
+    }
+
+    function stopPolling() {
+      clearInterval(pollingInterval);
+      pollingInterval = null;
+    }
+
+    function showMain() {
+      onboardingEl.style.display = 'none';
+      mainEl.style.display = 'block';
+      loadGroups(); // kick off the group list immediately on transition
+    }
+
+    // ── Main screen ──
+
+    async function loadGroups() {
+      try {
+        const res = await fetch('/api/groups');
+        const data = await res.json();
+        renderGroups(data.groups);
+      } catch {
+        showError('Could not load groups. Is the backend running?');
+      }
+    }
+
+    async function summarizeAll() {
+      summarizeBtn.disabled = true;
+      loadingMsg.style.display = 'block';
+      errorMsg.style.display = 'none';
+
+      try {
+        const res = await fetch('/api/summarize', { method: 'POST' });
+        if (!res.ok) throw new Error('Summarize failed');
+        const data = await res.json();
+        renderGroups(data.groups);
+      } catch {
+        showError('Summarization failed. Check that the bridge is running and try again.');
+      } finally {
+        // Always re-enable the button and hide loading, even if it failed
+        summarizeBtn.disabled = false;
+        loadingMsg.style.display = 'none';
+      }
+    }
+
+    async function markAsRead(groupId) {
+      try {
+        await fetch(`/api/groups/${groupId}/mark-read`, { method: 'POST' });
+        // After marking as read, reload the full list so last_seen labels update
+        await loadGroups();
+      } catch {
+        showError('Could not mark as read. Try again.');
+      }
+    }
+
+    // ── Rendering ──
+
+    function renderGroups(groups) {
+      if (!groups || groups.length === 0) {
+        groupsList.innerHTML = '<p style="color:#888; text-align:center; padding:32px;">No groups found. Click Summarize All to load your groups.</p>';
+        return;
+      }
+
+      // Sort: groups with summaries come first, then dimmed ones
+      const sorted = [...groups].sort((a, b) => {
+        const aHas = a.summary !== null ? 1 : 0;
+        const bHas = b.summary !== null ? 1 : 0;
+        return bHas - aHas;
+      });
+
+      groupsList.innerHTML = sorted.map(group => renderCard(group)).join('');
+    }
+
+    function renderCard(group) {
+      const hasSummary = group.summary !== null;
+      const cardClass  = hasSummary ? 'has-summary' : 'no-summary';
+      const lastSeenText = timeAgo(group.last_seen);
+
+      // Gap detection: if we could only fetch messages newer than last_seen,
+      // some messages in between may have been missed.
+      // We only show this if the user has previously marked as read (last_seen > 0).
+      let gapWarning = '';
+      if (hasSummary && group.last_seen > 0 && group.summary.fetched_from > group.last_seen) {
+        const gapText = timeAgo(group.summary.fetched_from);
+        gapWarning = `<div class="gap-warning">note: messages before ${gapText} may be missing</div>`;
+      }
+
+      const summarySection = hasSummary
+        ? `<p class="summary-text">${escapeHtml(group.summary.summary)}</p>
+           ${gapWarning}
+           <button class="mark-read-btn" onclick="markAsRead('${escapeHtml(group.id)}')">Mark as read</button>`
+        : `<span class="no-messages-label">No new messages</span>`;
+
+      return `
+        <div class="card ${cardClass}">
+          <div class="card-header">
+            <span class="group-name">${escapeHtml(group.name)}</span>
+            <span class="last-seen-label">Last read: ${lastSeenText}</span>
+          </div>
+          ${summarySection}
+        </div>`;
+    }
+
+    // ── Utilities ──
+
+    // Converts a unix timestamp (seconds) into a human-readable relative string.
+    // last_seen = 0 means the user has never marked this group as read.
+    function timeAgo(timestamp) {
+      if (!timestamp || timestamp === 0) return 'never';
+      const seconds = Math.floor(Date.now() / 1000) - timestamp;
+      if (seconds < 60)    return 'just now';
+      if (seconds < 3600)  return `${Math.floor(seconds / 60)}m ago`;
+      if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+      return `${Math.floor(seconds / 86400)}d ago`;
+    }
+
+    // Prevents XSS — escapes user-provided strings before inserting into HTML.
+    // Group names and summaries come from WhatsApp and OpenAI, so we treat
+    // them as untrusted. This is the same principle as HTML encoding in .NET.
+    function escapeHtml(str) {
+      const div = document.createElement('div');
+      div.textContent = str;
+      return div.innerHTML;
+    }
+
+    function showError(msg) {
+      errorMsg.textContent = msg;
+      errorMsg.style.display = 'block';
+    }
+
+    // Start everything
+    init();
+  </script>
+</body>
+</html>
